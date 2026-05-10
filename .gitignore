@@ -1,0 +1,54 @@
+# ----- .NET build output -----
+**/bin/
+**/obj/
+**/out/
+
+# Self-contained publish output (created by `dotnet publish`)
+publish/
+**/publish/
+
+# ----- Visual Studio / Rider / VS Code -----
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userprefs
+*.userosscache
+*.sln.docstates
+
+# Rider per-user
+*.DotSettings.user
+
+# ----- Build artifacts and packages -----
+*.nupkg
+*.snupkg
+*.nuget.props
+*.nuget.targets
+
+# Crash dumps from local debugging
+*.dmp
+*.mdmp
+
+# ----- Local convenience scripts -----
+run.bat
+run.ps1
+publish.bat
+publish.ps1
+build.bat
+build.ps1
+
+# ----- OS junk -----
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# ----- Logs -----
+*.log
+logs/
+
+# ----- Local secrets / overrides -----
+appsettings.Local.json
+*.local.json
