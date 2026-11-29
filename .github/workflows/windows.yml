@@ -1,5 +1,11 @@
 name: Build WindowSizer
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to test and package
+        required: true
+        type: string
   pull_request:
   push:
     branches: [main]
@@ -12,13 +18,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
       - run: dotnet test WindowSizer.sln -c Release --nologo
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     needs: test
     runs-on: windows-latest
     permissions:
@@ -27,6 +37,9 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ format('refs/tags/{0}', env.RELEASE_TAG) }}
+          fetch-depth: 0
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
@@ -34,7 +47,10 @@ jobs:
         shell: pwsh
         run: |
           $version = dotnet msbuild WindowSizer/WindowSizer.csproj -getProperty:Version
-          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag and project version differ." }
+          if ("v$version" -cne $env:RELEASE_TAG) { throw "Tag and project version differ." }
+          $tagCommit = git rev-parse "$($env:RELEASE_TAG)^{commit}"
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $tagCommit) { throw "Checkout differs from the release tag." }
+          Write-Output "Building $env:RELEASE_TAG from $tagCommit"
           dotnet publish WindowSizer/WindowSizer.csproj -c Release -p:PublishProfile=Standalone -o publish
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash publish/WindowSizer.exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -49,7 +65,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           $existing = gh release view $tag --json isDraft 2>$null
           if ($LASTEXITCODE -eq 0) {
             if (-not ($existing | ConvertFrom-Json).isDraft) { throw "This release is already public." }
