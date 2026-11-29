@@ -5,69 +5,45 @@ using WindowSizer.Models;
 
 namespace WindowSizer.Services;
 
-public class StorageService
+public sealed class StorageService
 {
     private readonly string _settingsPath;
-    private readonly string _settingsDir;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    private static readonly JsonSerializerOptions Options = new()
     {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
+        WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true
     };
 
-    public StorageService()
+    public StorageService(string? folder = null)
     {
-        _settingsDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "WindowSizer");
-        _settingsPath = Path.Combine(_settingsDir, "settings.json");
+        folder ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WindowSizer");
+        _settingsPath = Path.Combine(folder, "settings.json");
     }
 
     public string SettingsPath => _settingsPath;
 
     public AppSettings Load()
     {
-        try
-        {
-            if (!File.Exists(_settingsPath))
-                return AppSettings.CreateDefault();
-
-            var json = File.ReadAllText(_settingsPath);
-            if (string.IsNullOrWhiteSpace(json))
-                return AppSettings.CreateDefault();
-
-            var settings = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
-            return settings ?? AppSettings.CreateDefault();
-        }
-        catch
-        {
-            return AppSettings.CreateDefault();
-        }
+        if (!File.Exists(_settingsPath)) return AppSettings.CreateDefault();
+        var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_settingsPath), Options)
+            ?? throw new JsonException("The settings file is empty.");
+        settings.SizePresets ??= AppSettings.CreateDefault().SizePresets;
+        settings.LayoutPresets ??= [];
+        settings.Hotkeys ??= AppSettings.CreateDefault().Hotkeys;
+        settings.SizePresets.RemoveAll(p => p is null || p.Width <= 0 || p.Height <= 0);
+        settings.LayoutPresets.RemoveAll(p => p is null || string.IsNullOrWhiteSpace(p.Id) || p.Width <= 0 || p.Height <= 0);
+        settings.AutoRefreshIntervalSeconds = Math.Clamp(settings.AutoRefreshIntervalSeconds, 0, 60);
+        return settings;
     }
 
     public void Save(AppSettings settings)
     {
+        Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
+        var temp = _settingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(_settingsDir);
-            var json = JsonSerializer.Serialize(settings, JsonOptions);
-            var tmpPath = _settingsPath + ".tmp";
-            File.WriteAllText(tmpPath, json);
-
-            if (File.Exists(_settingsPath))
-            {
-                File.Replace(tmpPath, _settingsPath, null);
-            }
-            else
-            {
-                File.Move(tmpPath, _settingsPath);
-            }
+            File.WriteAllText(temp, JsonSerializer.Serialize(settings, Options));
+            File.Move(temp, _settingsPath, overwrite: true);
         }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Failed to save settings: {ex.Message}");
-        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 }

@@ -3,39 +3,12 @@ using System.Collections.Generic;
 
 namespace WindowSizer.Models;
 
-public enum WindowAction
-{
-    Resize,
-    Move,
-    ResizeAndMove,
-    CenterOnScreen,
-    SnapLeft,
-    SnapRight,
-    SnapTop,
-    SnapBottom,
-    Maximize,
-    Restore
-}
-
-public enum InterfaceTheme
-{
-    Dark,
-    Light,
-    Oled
-}
-
 public record SizePreset(
     string Id,
     string Name,
     int Width,
     int Height,
     string? Description = null);
-
-public record PositionPreset(
-    string Id,
-    string Name,
-    int X,
-    int Y);
 
 public record LayoutPreset(
     string Id,
@@ -47,23 +20,14 @@ public record LayoutPreset(
     string? Hotkey = null,
     string? TargetProcessName = null);
 
-public record WindowInfo(
-    IntPtr Handle,
-    string Title,
-    string ProcessName,
-    int X,
-    int Y,
-    int Width,
-    int Height,
-    bool IsTopMost);
-
 public class AppSettings
 {
     public List<SizePreset> SizePresets { get; set; } = new();
     public List<LayoutPreset> LayoutPresets { get; set; } = new();
     public string Theme { get; set; } = "Dark";
     public Dictionary<string, string> Hotkeys { get; set; } = new();
-    public int AutoRefreshIntervalSeconds { get; set; } = 0; // 0 = off
+    public List<string> DisabledHotkeys { get; set; } = new();
+    public int AutoRefreshIntervalSeconds { get; set; } = 2; // 0 = off
     public bool MinimizeToTrayOnClose { get; set; } = false;
     public bool StartMinimized { get; set; } = false;
     public bool RunAtStartup { get; set; } = false;

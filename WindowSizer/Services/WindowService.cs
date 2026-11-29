@@ -4,348 +4,375 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using WindowSizer.Models;
+using static WindowSizer.Services.NativeMethods;
 
 namespace WindowSizer.Services;
 
-public class WindowService
+/// <summary>
+/// Win32-backed enumeration and manipulation of top-level visible windows.
+/// All geometry is expressed as the <em>visible</em> frame (DWM extended frame bounds) in physical pixels, so
+/// snapping and layouts line up edge-to-edge without the invisible resize borders Windows 10/11 add.
+/// All methods are tolerant of HWNDs that have gone away mid-call and may be called from any thread.
+/// </summary>
+public sealed class WindowService
 {
-    #region Win32 P/Invoke
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct RECT
-    {
-        public int Left, Top, Right, Bottom;
-        public int Width => Right - Left;
-        public int Height => Bottom - Top;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct MONITORINFO
-    {
-        public uint cbSize;
-        public RECT rcMonitor;
-        public RECT rcWork;
-        public uint dwFlags;
-    }
-
-    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
-
-    [DllImport("user32.dll")]
-    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-
-    [DllImport("user32.dll")]
-    private static extern int GetWindowTextLength(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool IsWindowVisible(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
-
-    [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-    [DllImport("user32.dll")]
-    private static extern bool IsIconic(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool IsZoomed(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-    [DllImport("user32.dll")]
-    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
-
-    [DllImport("user32.dll")]
-    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
-
-    private const int GWL_EXSTYLE = -20;
-    private const int GWL_STYLE = -16;
-    private const int WS_EX_TOOLWINDOW = 0x00000080;
-    private const int WS_EX_APPWINDOW = 0x00040000;
-    private const int WS_EX_TOPMOST = 0x00000008;
-
-    private const uint SWP_NOZORDER = 0x0004;
-    private const uint SWP_NOACTIVATE = 0x0010;
-    private const uint SWP_SHOWWINDOW = 0x0040;
-    private const uint SWP_FRAMECHANGED = 0x0020;
-
-    private static readonly IntPtr HWND_TOPMOST = new(-1);
-    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
-
-    private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
-
-    private const int SW_RESTORE = 9;
-    private const int SW_MAXIMIZE = 3;
-    private const int SW_MINIMIZE = 6;
-    private const int SW_SHOWNORMAL = 1;
-
-    #endregion
-
-    private readonly IntPtr _ownHandle;
-
-    public WindowService(IntPtr ownHandle = default)
-    {
-        _ownHandle = ownHandle;
-    }
-
-    private IntPtr OwnHandle =>
-        _ownHandle != IntPtr.Zero ? _ownHandle : Process.GetCurrentProcess().MainWindowHandle;
+    private readonly IconService _icons = new();
 
     public List<WindowInfo> EnumerateWindows()
     {
-        var results = new List<WindowInfo>();
-        var ownHandle = OwnHandle;
-
-        EnumWindows((hWnd, _) =>
+        var list = new List<WindowInfo>(64);
+        var processCache = new Dictionary<int, (string Name, string Exe)>();
+        using var dpi = PhysicalPixelScope.Enter();
+        EnumWindows((hwnd, _) =>
         {
             try
             {
-                if (hWnd == ownHandle) return true;
-                if (!IsWindowVisible(hWnd)) return true;
-
-                int titleLength = GetWindowTextLength(hWnd);
-                if (titleLength == 0) return true;
-
-                var sb = new StringBuilder(titleLength + 1);
-                GetWindowText(hWnd, sb, sb.Capacity);
-                var title = sb.ToString();
-                if (string.IsNullOrWhiteSpace(title)) return true;
-
-                int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
-                if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_APPWINDOW) == 0)
-                    return true;
-
-                if (!GetWindowRect(hWnd, out var rect)) return true;
-                if (rect.Width <= 0 || rect.Height <= 0) return true;
-
-                GetWindowThreadProcessId(hWnd, out uint pid);
-                string processName = "Unknown";
-                try
-                {
-                    using var proc = Process.GetProcessById((int)pid);
-                    processName = proc.ProcessName;
-                }
-                catch { /* ignored */ }
-
-                bool isTopmost = (exStyle & WS_EX_TOPMOST) != 0;
-
-                results.Add(new WindowInfo(
-                    hWnd,
-                    title,
-                    processName,
-                    rect.Left,
-                    rect.Top,
-                    rect.Width,
-                    rect.Height,
-                    isTopmost));
+                if (DescribeWindow(hwnd, processCache) is { } window) list.Add(window);
             }
-            catch { /* skip problematic windows */ }
+            catch (Exception) { /* One inaccessible window must not hide the others. */ }
             return true;
         }, IntPtr.Zero);
 
-        return results;
+        return list;
     }
 
-    public WindowInfo? GetWindowInfo(IntPtr handle)
+    public WindowInfo? DescribeWindow(IntPtr hwnd) => DescribeWindow(hwnd, new());
+
+    private WindowInfo? DescribeWindow(IntPtr hwnd, Dictionary<int, (string Name, string Exe)> cache)
     {
-        if (handle == IntPtr.Zero) return null;
-        if (!IsWindowVisible(handle)) return null;
-        if (!GetWindowRect(handle, out var rect)) return null;
+        if (!CanManageWindow(hwnd)) return null;
+        GetWindowThreadProcessId(hwnd, out var pid);
+        if (!cache.TryGetValue(pid, out var process)) cache[pid] = process = DescribeProcess(pid);
+        var title = GetTitle(hwnd);
+        if (string.IsNullOrWhiteSpace(title)) return null;
+        var rect = GetVisibleBounds(hwnd);
+        return new WindowInfo
+        {
+            Handle = hwnd, ProcessId = pid, ProcessName = process.Name, ExePath = process.Exe, Title = title,
+            X = rect.Left, Y = rect.Top, Width = rect.Width, Height = rect.Height,
+            IsMinimized = IsIconic(hwnd), IsMaximized = IsZoomed(hwnd),
+            IsTopmost = (GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0,
+            Monitor = GetMonitorName(hwnd), Icon = _icons.GetIcon(process.Exe)
+        };
+    }
 
-        int titleLength = GetWindowTextLength(handle);
-        var sb = new StringBuilder(titleLength + 1);
-        GetWindowText(handle, sb, sb.Capacity);
+    private static string GetTitle(IntPtr hWnd)
+    {
+        var len = GetWindowTextLength(hWnd);
+        if (len <= 0) return string.Empty;
+        var sb = new StringBuilder(len + 1);
+        GetWindowText(hWnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
 
-        GetWindowThreadProcessId(handle, out uint pid);
-        string processName = "Unknown";
+    private static string GetClassNameSafe(IntPtr hWnd)
+    {
         try
         {
-            using var proc = Process.GetProcessById((int)pid);
-            processName = proc.ProcessName;
+            var sb = new StringBuilder(256);
+            return GetClassName(hWnd, sb, sb.Capacity) > 0 ? sb.ToString() : string.Empty;
+        }
+        catch { return string.Empty; }
+    }
+
+    /// <summary>
+    /// Resolves process name and image path via QueryFullProcessImageName, which works for elevated processes
+    /// where <c>Process.MainModule</c> throws. Falls back to <see cref="Process"/> for the name only.
+    /// </summary>
+    private static (string Name, string Exe) DescribeProcess(int pid)
+    {
+        string exe = string.Empty;
+        IntPtr h = IntPtr.Zero;
+        try
+        {
+            h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (h != IntPtr.Zero)
+            {
+                var sb = new StringBuilder(1024);
+                int size = sb.Capacity;
+                if (QueryFullProcessImageName(h, 0, sb, ref size)) exe = sb.ToString(0, size);
+            }
         }
         catch { }
-
-        int exStyle = GetWindowLong(handle, GWL_EXSTYLE);
-        bool isTopmost = (exStyle & WS_EX_TOPMOST) != 0;
-
-        return new WindowInfo(handle, sb.ToString(), processName, rect.Left, rect.Top, rect.Width, rect.Height, isTopmost);
-    }
-
-    public IntPtr GetActiveWindow() => GetForegroundWindow();
-
-    public bool BringToFront(IntPtr handle)
-    {
-        if (handle == IntPtr.Zero) return false;
-        if (IsIconic(handle)) ShowWindow(handle, SW_RESTORE);
-        return SetForegroundWindow(handle);
-    }
-
-    public bool ResizeAndMove(IntPtr handle, int x, int y, int width, int height)
-    {
-        if (handle == IntPtr.Zero) return false;
-
-        // Restore from minimized OR maximized — SetWindowPos on a maximized window
-        // is ignored (the window snaps back to its maximized rect).
-        if (IsIconic(handle) || IsZoomed(handle))
-            ShowWindow(handle, SW_RESTORE);
-
-        bool ok = SetWindowPos(handle, IntPtr.Zero, x, y, width, height,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-
-        if (!ok)
+        finally
         {
-            // fallback for stubborn windows
-            ok = MoveWindow(handle, x, y, width, height, true);
+            if (h != IntPtr.Zero) { try { CloseHandle(h); } catch { } }
         }
-        return ok;
-    }
 
-    public bool Resize(IntPtr handle, int width, int height)
-    {
-        var info = GetWindowInfo(handle);
-        if (info == null) return false;
-        return ResizeAndMove(handle, info.X, info.Y, width, height);
-    }
-
-    public bool Move(IntPtr handle, int x, int y)
-    {
-        var info = GetWindowInfo(handle);
-        if (info == null) return false;
-        return ResizeAndMove(handle, x, y, info.Width, info.Height);
-    }
-
-    public bool ToggleTopmost(IntPtr handle)
-    {
-        var info = GetWindowInfo(handle);
-        if (info == null) return false;
-        var insertAfter = info.IsTopMost ? HWND_NOTOPMOST : HWND_TOPMOST;
-        return SetWindowPos(handle, insertAfter, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_NOACTIVATE);
-    }
-
-    public bool SetTopmost(IntPtr handle, bool topmost)
-    {
-        var insertAfter = topmost ? HWND_TOPMOST : HWND_NOTOPMOST;
-        return SetWindowPos(handle, insertAfter, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_NOACTIVATE);
-    }
-
-    public bool Maximize(IntPtr handle) => ShowWindow(handle, SW_MAXIMIZE);
-    public bool Restore(IntPtr handle) => ShowWindow(handle, SW_RESTORE);
-    public bool Minimize(IntPtr handle) => ShowWindow(handle, SW_MINIMIZE);
-
-    public RECT GetMonitorWorkArea(IntPtr handle)
-    {
-        var hMonitor = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
-        var info = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
-        if (GetMonitorInfo(hMonitor, ref info))
-            return info.rcWork;
-        return new RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
-    }
-
-    public bool SnapLeft(IntPtr handle)
-    {
-        var area = GetMonitorWorkArea(handle);
-        return ResizeAndMove(handle, area.Left, area.Top, area.Width / 2, area.Height);
-    }
-
-    public bool SnapRight(IntPtr handle)
-    {
-        var area = GetMonitorWorkArea(handle);
-        return ResizeAndMove(handle, area.Left + area.Width / 2, area.Top, area.Width / 2, area.Height);
-    }
-
-    public bool SnapTop(IntPtr handle)
-    {
-        var area = GetMonitorWorkArea(handle);
-        return ResizeAndMove(handle, area.Left, area.Top, area.Width, area.Height / 2);
-    }
-
-    public bool SnapBottom(IntPtr handle)
-    {
-        var area = GetMonitorWorkArea(handle);
-        return ResizeAndMove(handle, area.Left, area.Top + area.Height / 2, area.Width, area.Height / 2);
-    }
-
-    public bool CenterOnScreen(IntPtr handle)
-    {
-        var info = GetWindowInfo(handle);
-        if (info == null) return false;
-        var area = GetMonitorWorkArea(handle);
-        int x = area.Left + (area.Width - info.Width) / 2;
-        int y = area.Top + (area.Height - info.Height) / 2;
-        return ResizeAndMove(handle, x, y, info.Width, info.Height);
-    }
-
-    public bool MoveToMonitor(IntPtr handle, int monitorIndex)
-    {
-        var monitors = GetAllMonitors();
-        if (monitorIndex < 0 || monitorIndex >= monitors.Count) return false;
-        var info = GetWindowInfo(handle);
-        if (info == null) return false;
-        var target = monitors[monitorIndex];
-        int x = target.Left + (target.Width - info.Width) / 2;
-        int y = target.Top + (target.Height - info.Height) / 2;
-        return ResizeAndMove(handle, x, y, info.Width, info.Height);
-    }
-
-    public List<RECT> GetAllMonitors()
-    {
-        var monitors = new List<RECT>();
-        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr hdc, ref RECT rect, IntPtr data) =>
+        var name = WindowSizerLogic.ProcessNameFromPath(exe);
+        if (name.Length == 0)
         {
-            var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
-            if (GetMonitorInfo(hMon, ref mi))
-                monitors.Add(mi.rcWork);
-            return true;
-        }, IntPtr.Zero);
-        return monitors;
-    }
-
-    public IntPtr FindWindowByProcessName(string processName)
-    {
-        IntPtr found = IntPtr.Zero;
-        var ownHandle = OwnHandle;
-        EnumWindows((hWnd, _) =>
-        {
-            if (hWnd == ownHandle) return true;
-            if (!IsWindowVisible(hWnd)) return true;
-            if (GetWindowTextLength(hWnd) == 0) return true;
-            GetWindowThreadProcessId(hWnd, out uint pid);
             try
             {
-                using var proc = Process.GetProcessById((int)pid);
-                if (string.Equals(proc.ProcessName, processName, StringComparison.OrdinalIgnoreCase))
-                {
-                    found = hWnd;
-                    return false;
-                }
+                using var p = Process.GetProcessById(pid);
+                name = p.ProcessName;
             }
             catch { }
+        }
+        return (name, exe);
+    }
+
+    private static bool IsCloaked(IntPtr hWnd)
+    {
+        try
+        {
+            return DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+        }
+        catch { return false; }
+    }
+
+    private static bool IsRelevantWindow(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero) return false;
+        if (!IsWindow(hWnd)) return false;
+        if (!IsWindowVisible(hWnd)) return false;
+        if (IsCloaked(hWnd)) return false; // suspended UWP apps, windows on other virtual desktops
+
+        var ex = GetWindowLongPtr(hWnd, GWL_EXSTYLE);
+        var owner = GetWindow(hWnd, GW_OWNER);
+        if (!WindowSizerLogic.IsAltTabEligible(ex, owner != IntPtr.Zero)) return false;
+
+        if (WindowSizerLogic.IsShellClass(GetClassNameSafe(hWnd))) return false;
+
+        return true;
+    }
+
+    /// <summary>True if the handle still refers to a live window.</summary>
+    public bool IsAlive(IntPtr hWnd)
+    {
+        try { return hWnd != IntPtr.Zero && IsWindow(hWnd); }
+        catch { return false; }
+    }
+
+    public bool CanManageWindow(IntPtr hWnd)
+    {
+        try
+        {
+            if (!IsRelevantWindow(hWnd)) return false;
+            if (GetWindowTextLength(hWnd) <= 0) return false;
+            GetWindowThreadProcessId(hWnd, out var pid);
+            return pid != 0 && pid != Environment.ProcessId;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public IntPtr ForegroundTarget()
+    {
+        var hwnd = GetForegroundWindow();
+        return CanManageWindow(hwnd) ? hwnd : IntPtr.Zero;
+    }
+
+    internal bool Matches(IntPtr hwnd, int expectedPid) =>
+        CanManageWindow(hwnd) && GetWindowThreadProcessId(hwnd, out int pid) != 0 && pid == expectedPid;
+
+    // ---------- geometry ----------
+
+    /// <summary>Visible frame bounds (physical pixels). Falls back to GetWindowRect when DWM has no answer.</summary>
+    public RECT GetVisibleBounds(IntPtr hWnd)
+    {
+        using var dpi = PhysicalPixelScope.Enter();
+        return GetVisibleBoundsCore(hWnd);
+    }
+
+    private static RECT GetVisibleBoundsCore(IntPtr hWnd)
+    {
+        if (!GetWindowRect(hWnd, out var wr)) return default;
+        var insets = GetFrameInsetsCore(hWnd, wr);
+        return new RECT(wr.Left + insets.Left, wr.Top + insets.Top, wr.Right - insets.Right, wr.Bottom - insets.Bottom);
+    }
+
+    private static WindowSizerLogic.FrameInsets GetFrameInsetsCore(IntPtr hWnd, RECT windowRect)
+    {
+        try
+        {
+            int hr = DwmGetWindowAttribute(hWnd, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT frame, Marshal.SizeOf<RECT>());
+            if (hr != 0) return WindowSizerLogic.FrameInsets.Zero;
+            return WindowSizerLogic.ComputeInsets(windowRect, frame);
+        }
+        catch { return WindowSizerLogic.FrameInsets.Zero; }
+    }
+
+    /// <summary>
+    /// Moves/resizes so that the window's <em>visible</em> frame occupies (x, y, w, h). Restores minimized or
+    /// maximized windows first, since SetWindowPos on a maximized window leaves it in a broken half-state.
+    /// Returns false when the window no longer exists or Windows refused the call.
+    /// </summary>
+    public bool MoveAndResize(IntPtr hWnd, int x, int y, int w, int h)
+    {
+        try
+        {
+            if (!IsAlive(hWnd) || !WindowSizerLogic.ValidGeometry(x, y, w, h)) return false;
+            using var dpi = PhysicalPixelScope.Enter();
+
+            if (IsIconic(hWnd) || IsZoomed(hWnd)) ShowWindow(hWnd, SW_RESTORE);
+
+            if (!GetWindowRect(hWnd, out var wr)) return false;
+            var insets = GetFrameInsetsCore(hWnd, wr);
+            var target = WindowSizerLogic.ToWindowRect(x, y, w, h, insets);
+            var fromMonitor = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+            bool Place(RECT r) => SetWindowPos(hWnd, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, SWP_NOZORDER | SWP_NOACTIVATE);
+            if (!Place(target)) return false;
+            // On a mixed-DPI move the destination frame can use different resize borders.
+            if (MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST) != fromMonitor && GetWindowRect(hWnd, out var moved))
+            {
+                var corrected = WindowSizerLogic.ToWindowRect(x, y, w, h, GetFrameInsetsCore(hWnd, moved));
+                if (!corrected.Equals(moved)) return Place(corrected);
+            }
             return true;
-        }, IntPtr.Zero);
-        return found;
+        }
+        catch { return false; }
+    }
+
+    public bool Resize(IntPtr hwnd, int width, int height)
+    {
+        if (!IsAlive(hwnd)) return false;
+        using var dpi = PhysicalPixelScope.Enter();
+        if (IsIconic(hwnd) || IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        var bounds = GetVisibleBoundsCore(hwnd);
+        return bounds.Width > 0 && MoveAndResize(hwnd, bounds.Left, bounds.Top, width, height);
+    }
+
+    public bool BringToFront(IntPtr hWnd)
+    {
+        try
+        {
+            if (!IsAlive(hWnd)) return false;
+            if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
+            return SetForegroundWindow(hWnd);
+        }
+        catch { return false; }
+    }
+
+    public bool SetTopmost(IntPtr hWnd, bool topmost)
+    {
+        try
+        {
+            if (!IsAlive(hWnd)) return false;
+            return SetWindowPos(hWnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        catch { return false; }
+    }
+
+    public bool Maximize(IntPtr hWnd)
+    {
+        try { if (!IsAlive(hWnd)) return false; ShowWindow(hWnd, SW_MAXIMIZE); return true; } catch { return false; }
+    }
+
+    public bool Restore(IntPtr hWnd)
+    {
+        try { if (!IsAlive(hWnd)) return false; ShowWindow(hWnd, SW_RESTORE); return true; } catch { return false; }
+    }
+
+    public bool Center(IntPtr hWnd)
+    {
+        try
+        {
+            if (!IsAlive(hWnd)) return false;
+            using var dpi = PhysicalPixelScope.Enter();
+            if (!TryGetWorkAreaCore(hWnd, out var work)) return false;
+
+            if (IsIconic(hWnd) || IsZoomed(hWnd)) ShowWindow(hWnd, SW_RESTORE);
+            var bounds = GetVisibleBoundsCore(hWnd);
+            if (bounds.Width <= 0 || bounds.Height <= 0) return false;
+
+            var (x, y) = WindowSizerLogic.CenterOrigin(work, bounds.Width, bounds.Height);
+            return MoveAndResize(hWnd, x, y, bounds.Width, bounds.Height);
+        }
+        catch { return false; }
+    }
+
+    public bool Snap(IntPtr hWnd, SnapZone zone)
+    {
+        try
+        {
+            if (!IsAlive(hWnd)) return false;
+            using var dpi = PhysicalPixelScope.Enter();
+            if (!TryGetWorkAreaCore(hWnd, out var work)) return false;
+            var r = zone.Bounds(work);
+            return MoveAndResize(hWnd, r.Left, r.Top, r.Width, r.Height);
+        }
+        catch { return false; }
+    }
+
+    public bool MoveToNextMonitor(IntPtr hWnd)
+    {
+        try
+        {
+            if (!IsAlive(hWnd)) return false;
+            using var dpi = PhysicalPixelScope.Enter();
+
+            var monitors = EnumerateMonitorWorkAreas();
+            if (monitors.Count <= 1) return false;
+
+            var current = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+            int currentIdx = monitors.FindIndex(m => m.handle == current);
+            if (currentIdx < 0) currentIdx = 0;
+            var fromInfo = monitors[currentIdx];
+            var toInfo = monitors[(currentIdx + 1) % monitors.Count];
+
+            bool wasMaximized = IsZoomed(hWnd);
+            if (IsIconic(hWnd) || wasMaximized) ShowWindow(hWnd, SW_RESTORE);
+
+            var bounds = GetVisibleBoundsCore(hWnd);
+            if (bounds.Width <= 0 || bounds.Height <= 0) return false;
+
+            var target = WindowSizerLogic.TranslateToWorkArea(bounds, fromInfo.work, toInfo.work);
+            bool ok = MoveAndResize(hWnd, target.Left, target.Top, target.Width, target.Height);
+            if (ok && wasMaximized) ShowWindow(hWnd, SW_MAXIMIZE);
+            return ok;
+        }
+        catch { return false; }
+    }
+
+    // ---------- monitors ----------
+
+    public static string GetMonitorName(IntPtr hWnd)
+    {
+        try
+        {
+            var mon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+            if (mon == IntPtr.Zero) return string.Empty;
+            var info = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+            return GetMonitorInfo(mon, ref info) ? WindowSizerLogic.FriendlyMonitorName(info.szDevice) : string.Empty;
+        }
+        catch { return string.Empty; }
+    }
+
+    public static bool TryGetWorkAreaFor(IntPtr hWnd, out RECT work)
+    {
+        using var dpi = PhysicalPixelScope.Enter();
+        return TryGetWorkAreaCore(hWnd, out work);
+    }
+
+    private static bool TryGetWorkAreaCore(IntPtr hWnd, out RECT work)
+    {
+        work = default;
+        var mon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+        if (mon == IntPtr.Zero) return false;
+        var info = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+        if (!GetMonitorInfo(mon, ref info)) return false;
+        work = info.rcWork;
+        return true;
+    }
+
+    public List<(IntPtr handle, RECT work)> EnumerateMonitorWorkAreas()
+    {
+        var list = new List<(IntPtr, RECT)>();
+        try
+        {
+            using var dpi = PhysicalPixelScope.Enter();
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr h, IntPtr _, ref RECT _, IntPtr _) =>
+            {
+                var info = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+                if (GetMonitorInfo(h, ref info)) list.Add((h, info.rcWork));
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+        return list;
     }
 }

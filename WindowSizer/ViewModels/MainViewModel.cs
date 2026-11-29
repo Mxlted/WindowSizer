@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Windows;
 using System.Windows.Threading;
+using System.Windows.Data;
+using System.IO;
+using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WindowSizer.Models;
@@ -19,6 +21,9 @@ public partial class MainViewModel : ObservableObject
     private readonly HotkeyService _hotkeys;
     private readonly DispatcherTimer _refreshTimer;
     private bool _suppressSave;
+    private bool _settingsReadable = true;
+    public string SettingsPath => _storage.SettingsPath;
+    [ObservableProperty] private string settingsWarning = "";
 
     public MainViewModel(StorageService storage, WindowService windowService, HotkeyService hotkeys)
     {
@@ -27,15 +32,18 @@ public partial class MainViewModel : ObservableObject
         _hotkeys = hotkeys;
 
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _refreshTimer.Tick += (_, _) => RefreshWindows();
+        _refreshTimer.Tick += async (_, _) => await RefreshWindows();
 
         Windows = new ObservableCollection<WindowInfo>();
         SizePresets = new ObservableCollection<SizePreset>();
         LayoutPresets = new ObservableCollection<LayoutPreset>();
         HotkeyBindings = new ObservableCollection<HotkeyBindingViewModel>();
 
+        WindowList = CollectionViewSource.GetDefaultView(Windows);
+        WindowList.Filter = item => item is WindowInfo w && MatchesSearch(w, SearchText);
+        WindowList.SortDescriptions.Add(new(nameof(WindowInfo.ProcessName), System.ComponentModel.ListSortDirection.Ascending));
+        WindowList.SortDescriptions.Add(new(nameof(WindowInfo.Title), System.ComponentModel.ListSortDirection.Ascending));
         LoadSettings();
-        RefreshWindows();
     }
 
     #region Properties
@@ -56,18 +64,6 @@ public partial class MainViewModel : ObservableObject
 
     [ObservableProperty]
     private LayoutPreset? selectedLayoutPreset;
-
-    [ObservableProperty]
-    private int targetX;
-
-    [ObservableProperty]
-    private int targetY;
-
-    [ObservableProperty]
-    private int targetWidth = 1280;
-
-    [ObservableProperty]
-    private int targetHeight = 720;
 
     [ObservableProperty]
     private string statusMessage = "Ready";
@@ -91,36 +87,36 @@ public partial class MainViewModel : ObservableObject
     private bool hotkeysEnabled = true;
 
     [ObservableProperty]
-    private string appVersion = "1.0.0";
+    private string appVersion = "";
 
     [ObservableProperty]
     private string newSizePresetName = "";
 
     [ObservableProperty]
-    private int newSizePresetWidth = 1280;
+    private string newSizePresetWidth = "1280";
 
     [ObservableProperty]
-    private int newSizePresetHeight = 720;
+    private string newSizePresetHeight = "720";
 
     [ObservableProperty]
     private string newLayoutPresetName = "";
 
     [ObservableProperty]
-    private int newLayoutPresetX;
+    private string newLayoutPresetX = "0";
 
     [ObservableProperty]
-    private int newLayoutPresetY;
+    private string newLayoutPresetY = "0";
 
     [ObservableProperty]
-    private int newLayoutPresetWidth = 1280;
+    private string newLayoutPresetWidth = "1280";
 
     [ObservableProperty]
-    private int newLayoutPresetHeight = 720;
+    private string newLayoutPresetHeight = "720";
 
     [ObservableProperty]
     private string newLayoutPresetProcess = "";
 
-    public int MonitorCount => _windowService.GetAllMonitors().Count;
+    public int MonitorCount => _windowService.EnumerateMonitorWorkAreas().Count;
     public bool HasMultipleMonitors => MonitorCount > 1;
 
     #endregion
@@ -132,7 +128,14 @@ public partial class MainViewModel : ObservableObject
         _suppressSave = true;
         try
         {
-            var settings = _storage.Load();
+            AppSettings settings;
+            try { settings = _storage.Load(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                _settingsReadable = false;
+                SettingsWarning = StatusMessage = $"Could not read settings. Changes in this session will not replace the file. {ex.Message}";
+                settings = AppSettings.CreateDefault();
+            }
             CurrentTheme = settings.Theme;
             AutoRefreshIntervalSeconds = settings.AutoRefreshIntervalSeconds;
             MinimizeToTrayOnClose = settings.MinimizeToTrayOnClose;
@@ -147,8 +150,8 @@ public partial class MainViewModel : ObservableObject
             foreach (var p in settings.LayoutPresets) LayoutPresets.Add(p);
 
             HotkeyBindings.Clear();
-            foreach (var kv in settings.Hotkeys)
-                HotkeyBindings.Add(new HotkeyBindingViewModel { ActionName = kv.Key, Binding = kv.Value });
+            EnsureHotkeyBindings(settings.Hotkeys, settings.DisabledHotkeys);
+            SelectedSizePreset = SizePresets.FirstOrDefault();
 
             ApplyAutoRefresh();
         }
@@ -160,7 +163,7 @@ public partial class MainViewModel : ObservableObject
 
     public void SaveSettings()
     {
-        if (_suppressSave) return;
+        if (_suppressSave || !_settingsReadable) return;
         var settings = new AppSettings
         {
             Theme = CurrentTheme,
@@ -171,9 +174,14 @@ public partial class MainViewModel : ObservableObject
             HotkeysEnabled = HotkeysEnabled,
             SizePresets = SizePresets.ToList(),
             LayoutPresets = LayoutPresets.ToList(),
+            DisabledHotkeys = HotkeyBindings.Where(h => !h.Enabled).Select(h => h.ActionName).ToList(),
             Hotkeys = HotkeyBindings.ToDictionary(h => h.ActionName, h => h.Binding ?? "")
         };
-        _storage.Save(settings);
+        try { _storage.Save(settings); SettingsWarning = ""; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SettingsWarning = StatusMessage = $"Settings could not be saved: {ex.Message}";
+        }
     }
 
     partial void OnCurrentThemeChanged(string value) => SaveSettings();
@@ -186,19 +194,9 @@ public partial class MainViewModel : ObservableObject
     partial void OnStartMinimizedChanged(bool value) => SaveSettings();
     partial void OnHotkeysEnabledChanged(bool value)
     {
-        _hotkeys.Enabled = value;
+        if (_suppressSave) return;
+        ApplyHotkeys();
         SaveSettings();
-    }
-
-    partial void OnSelectedWindowChanged(WindowInfo? value)
-    {
-        if (value != null)
-        {
-            TargetX = value.X;
-            TargetY = value.Y;
-            TargetWidth = value.Width;
-            TargetHeight = value.Height;
-        }
     }
 
     #endregion
@@ -234,166 +232,7 @@ public partial class MainViewModel : ObservableObject
     {
         _backgroundPaused = false;
         ApplyAutoRefresh();
-        RefreshWindows();
-    }
-
-    #endregion
-
-    #region Window list / actions
-
-    [RelayCommand]
-    public void RefreshWindows()
-    {
-        var current = _windowService.EnumerateWindows();
-        var selectedHandle = SelectedWindow?.Handle ?? IntPtr.Zero;
-
-        // Diff-update for less flicker
-        var existing = Windows.ToList();
-        Windows.Clear();
-        foreach (var w in current.OrderBy(w => w.ProcessName).ThenBy(w => w.Title))
-            Windows.Add(w);
-
-        if (selectedHandle != IntPtr.Zero)
-        {
-            SelectedWindow = Windows.FirstOrDefault(w => w.Handle == selectedHandle);
-        }
-        StatusMessage = $"{Windows.Count} window(s)";
-    }
-
-    [RelayCommand]
-    private void SelectWindow(WindowInfo window)
-    {
-        // Toggle: clicking the button on the already-selected window deselects it
-        if (window != null && SelectedWindow != null && SelectedWindow.Handle == window.Handle)
-        {
-            SelectedWindow = null;
-            StatusMessage = "Selection cleared";
-        }
-        else
-        {
-            SelectedWindow = window;
-            if (window != null)
-                StatusMessage = $"Selected '{Truncate(window.Title)}'";
-        }
-    }
-
-    [RelayCommand]
-    private void BringToFront(WindowInfo window)
-    {
-        if (window == null) return;
-        _windowService.BringToFront(window.Handle);
-        StatusMessage = $"Brought '{Truncate(window.Title)}' to front";
-    }
-
-    [RelayCommand]
-    private void ToggleTopmost(WindowInfo window)
-    {
-        if (window == null) return;
-        _windowService.ToggleTopmost(window.Handle);
-        StatusMessage = $"Toggled topmost on '{Truncate(window.Title)}'";
-        RefreshWindows();
-    }
-
-    [RelayCommand]
-    private void ApplyManualResize()
-    {
-        if (SelectedWindow == null)
-        {
-            StatusMessage = "No window selected";
-            return;
-        }
-        var ok = _windowService.ResizeAndMove(SelectedWindow.Handle, TargetX, TargetY, TargetWidth, TargetHeight);
-        StatusMessage = ok
-            ? $"Applied {TargetWidth}×{TargetHeight} at ({TargetX},{TargetY})"
-            : "Failed to resize window";
-        RefreshWindows();
-    }
-
-    [RelayCommand]
-    private void CenterOnScreen()
-    {
-        if (SelectedWindow == null) { StatusMessage = "No window selected"; return; }
-        _windowService.CenterOnScreen(SelectedWindow.Handle);
-        StatusMessage = "Centered on screen";
-        RefreshWindows();
-    }
-
-    [RelayCommand]
-    private void SnapLeft()
-    {
-        if (SelectedWindow == null) { StatusMessage = "No window selected"; return; }
-        _windowService.SnapLeft(SelectedWindow.Handle);
-        StatusMessage = "Snapped left";
-        RefreshWindows();
-    }
-
-    [RelayCommand]
-    private void SnapRight()
-    {
-        if (SelectedWindow == null) { StatusMessage = "No window selected"; return; }
-        _windowService.SnapRight(SelectedWindow.Handle);
-        StatusMessage = "Snapped right";
-        RefreshWindows();
-    }
-
-    [RelayCommand]
-    private void SnapTop()
-    {
-        if (SelectedWindow == null) { StatusMessage = "No window selected"; return; }
-        _windowService.SnapTop(SelectedWindow.Handle);
-        StatusMessage = "Snapped top";
-        RefreshWindows();
-    }
-
-    [RelayCommand]
-    private void SnapBottom()
-    {
-        if (SelectedWindow == null) { StatusMessage = "No window selected"; return; }
-        _windowService.SnapBottom(SelectedWindow.Handle);
-        StatusMessage = "Snapped bottom";
-        RefreshWindows();
-    }
-
-    [RelayCommand]
-    private void Maximize()
-    {
-        if (SelectedWindow == null) { StatusMessage = "No window selected"; return; }
-        _windowService.Maximize(SelectedWindow.Handle);
-        StatusMessage = "Maximized";
-        RefreshWindows();
-    }
-
-    [RelayCommand]
-    private void Restore()
-    {
-        if (SelectedWindow == null) { StatusMessage = "No window selected"; return; }
-        _windowService.Restore(SelectedWindow.Handle);
-        StatusMessage = "Restored";
-        RefreshWindows();
-    }
-
-    [RelayCommand]
-    private void MoveToNextMonitor()
-    {
-        if (SelectedWindow == null) { StatusMessage = "No window selected"; return; }
-        var monitors = _windowService.GetAllMonitors();
-        if (monitors.Count < 2) return;
-
-        // Find current monitor index based on window position
-        int current = 0;
-        for (int i = 0; i < monitors.Count; i++)
-        {
-            var m = monitors[i];
-            if (SelectedWindow.X >= m.Left && SelectedWindow.X < m.Right)
-            {
-                current = i;
-                break;
-            }
-        }
-        int next = (current + 1) % monitors.Count;
-        _windowService.MoveToMonitor(SelectedWindow.Handle, next);
-        StatusMessage = $"Moved to monitor {next + 1}";
-        RefreshWindows();
+        _ = RefreshWindows();
     }
 
     #endregion
@@ -403,14 +242,21 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void AddSizePreset()
     {
-        if (string.IsNullOrWhiteSpace(NewSizePresetName)) return;
-        if (NewSizePresetWidth <= 0 || NewSizePresetHeight <= 0) return;
+        if (!int.TryParse(NewSizePresetWidth, out var width) || !int.TryParse(NewSizePresetHeight, out var height) ||
+            !WindowSizerLogic.ValidGeometry(0, 0, width, height))
+        {
+            StatusMessage = "Enter a width and height of at least 50 pixels."; return;
+        }
+        if (SizePresets.Any(p => p.Width == width && p.Height == height))
+        {
+            StatusMessage = "A preset with those dimensions already exists."; return;
+        }
 
         SizePresets.Add(new SizePreset(
             Guid.NewGuid().ToString(),
-            NewSizePresetName.Trim(),
-            NewSizePresetWidth,
-            NewSizePresetHeight));
+            string.IsNullOrWhiteSpace(NewSizePresetName) ? $"{width} × {height}" : NewSizePresetName.Trim(),
+            width,
+            height));
 
         NewSizePresetName = "";
         SaveSettings();
@@ -455,9 +301,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (preset == null) return;
         if (SelectedWindow == null) { StatusMessage = "Select a window first"; return; }
-        _windowService.Resize(SelectedWindow.Handle, preset.Width, preset.Height);
-        StatusMessage = $"Applied {preset.Name}";
-        RefreshWindows();
+        Place(SelectedWindow, hwnd => _windowService.Resize(hwnd, preset.Width, preset.Height), $"Applied {preset.Name}");
     }
 
     #endregion
@@ -467,17 +311,19 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void AddLayoutPreset()
     {
-        if (string.IsNullOrWhiteSpace(NewLayoutPresetName)) return;
+        if (string.IsNullOrWhiteSpace(NewLayoutPresetName)) { StatusMessage = "Give the layout a name."; return; }
+        if (!int.TryParse(NewLayoutPresetX, out var x) || !int.TryParse(NewLayoutPresetY, out var y) ||
+            !int.TryParse(NewLayoutPresetWidth, out var width) || !int.TryParse(NewLayoutPresetHeight, out var height) ||
+            !WindowSizerLogic.ValidGeometry(x, y, width, height))
+        { StatusMessage = "Enter a valid layout position and dimensions of at least 50 pixels."; return; }
         LayoutPresets.Add(new LayoutPreset(
             Guid.NewGuid().ToString(),
             NewLayoutPresetName.Trim(),
-            NewLayoutPresetX,
-            NewLayoutPresetY,
-            NewLayoutPresetWidth,
-            NewLayoutPresetHeight,
+            x, y, width, height,
             null,
             string.IsNullOrWhiteSpace(NewLayoutPresetProcess) ? null : NewLayoutPresetProcess.Trim()));
 
+        EnsureHotkeyBindings();
         NewLayoutPresetName = "";
         NewLayoutPresetProcess = "";
         SaveSettings();
@@ -487,14 +333,16 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void CaptureCurrentAsLayout()
     {
-        if (SelectedWindow == null) { StatusMessage = "Select a window first"; return; }
-        NewLayoutPresetX = SelectedWindow.X;
-        NewLayoutPresetY = SelectedWindow.Y;
-        NewLayoutPresetWidth = SelectedWindow.Width;
-        NewLayoutPresetHeight = SelectedWindow.Height;
-        NewLayoutPresetProcess = SelectedWindow.ProcessName;
-        if (string.IsNullOrWhiteSpace(NewLayoutPresetName))
-            NewLayoutPresetName = $"{SelectedWindow.ProcessName} layout";
+        if (SelectedWindow == null || !_windowService.Matches(SelectedWindow.Handle, SelectedWindow.ProcessId) ||
+            _windowService.DescribeWindow(SelectedWindow.Handle) is not { } current)
+        { StatusMessage = "Select an open window first."; return; }
+        if (current.IsMinimized) { StatusMessage = "Restore the window before capturing its layout."; return; }
+        NewLayoutPresetX = current.X.ToString();
+        NewLayoutPresetY = current.Y.ToString();
+        NewLayoutPresetWidth = current.Width.ToString();
+        NewLayoutPresetHeight = current.Height.ToString();
+        NewLayoutPresetProcess = current.ProcessName;
+        if (string.IsNullOrWhiteSpace(NewLayoutPresetName)) NewLayoutPresetName = $"{current.ProcessName} layout";
         StatusMessage = "Captured current window dimensions";
     }
 
@@ -503,6 +351,8 @@ public partial class MainViewModel : ObservableObject
     {
         if (preset == null) return;
         LayoutPresets.Remove(preset);
+        EnsureHotkeyBindings();
+        ApplyHotkeys();
         SaveSettings();
         StatusMessage = "Layout preset removed";
     }
@@ -528,126 +378,16 @@ public partial class MainViewModel : ObservableObject
     {
         if (preset == null) return;
 
-        IntPtr target = SelectedWindow?.Handle ?? IntPtr.Zero;
+        var target = SelectedWindow;
         if (!string.IsNullOrWhiteSpace(preset.TargetProcessName))
         {
-            var found = _windowService.FindWindowByProcessName(preset.TargetProcessName);
-            if (found != IntPtr.Zero) target = found;
+            bool Matches(WindowInfo w) => string.Equals(w.ProcessName, preset.TargetProcessName, StringComparison.OrdinalIgnoreCase);
+            if (target == null || !Matches(target) || !_windowService.Matches(target.Handle, target.ProcessId))
+                target = _windowService.EnumerateWindows().FirstOrDefault(Matches);
         }
-        if (target == IntPtr.Zero)
-        {
-            StatusMessage = "No target window";
-            return;
-        }
-        _windowService.ResizeAndMove(target, preset.X, preset.Y, preset.Width, preset.Height);
-        StatusMessage = $"Applied layout '{preset.Name}'";
-        RefreshWindows();
-    }
-
-    #endregion
-
-    #region Hotkeys
-
-    public void ApplyHotkeys()
-    {
-        _hotkeys.UnregisterAll();
-        if (!HotkeysEnabled) return;
-
-        foreach (var binding in HotkeyBindings)
-        {
-            if (string.IsNullOrWhiteSpace(binding.Binding)) continue;
-            Action? action = binding.ActionName switch
-            {
-                "SnapLeft" => () => InvokeOnForeground(_windowService.SnapLeft),
-                "SnapRight" => () => InvokeOnForeground(_windowService.SnapRight),
-                "SnapTop" => () => InvokeOnForeground(_windowService.SnapTop),
-                "SnapBottom" => () => InvokeOnForeground(_windowService.SnapBottom),
-                "Center" => () => InvokeOnForeground(_windowService.CenterOnScreen),
-                "Maximize" => () => InvokeOnForeground(_windowService.Maximize),
-                "Restore" => () => InvokeOnForeground(_windowService.Restore),
-                _ => null
-            };
-
-            // Layout preset hotkeys are stored under their id
-            if (action == null)
-            {
-                var lp = LayoutPresets.FirstOrDefault(p => p.Id == binding.ActionName);
-                if (lp != null)
-                {
-                    var capture = lp;
-                    action = () => Application.Current.Dispatcher.Invoke(() => ApplyLayoutPreset(capture));
-                }
-            }
-
-            if (action != null)
-                _hotkeys.Register(binding.ActionName, binding.Binding, action);
-        }
-    }
-
-    private void InvokeOnForeground(Func<IntPtr, bool> op)
-    {
-        var hwnd = _windowService.GetActiveWindow();
-        if (hwnd == IntPtr.Zero) return;
-        Application.Current.Dispatcher.Invoke(() =>
-        {
-            op(hwnd);
-            RefreshWindows();
-        });
-    }
-
-    [RelayCommand]
-    private void SetHotkeyBinding(HotkeyBindingViewModel binding)
-    {
-        if (binding == null) return;
-
-        // Conflict detection
-        var existing = HotkeyBindings.FirstOrDefault(b =>
-            b != binding &&
-            !string.IsNullOrWhiteSpace(b.Binding) &&
-            string.Equals(b.Binding, binding.Binding, StringComparison.OrdinalIgnoreCase));
-        if (existing != null)
-        {
-            StatusMessage = $"⚠ Hotkey already used by '{existing.ActionName}'";
-            binding.Binding = "";
-            return;
-        }
-
-        SaveSettings();
-        ApplyHotkeys();
-        StatusMessage = $"Hotkey set for {binding.ActionName}";
-    }
-
-    [RelayCommand]
-    private void ClearHotkey(HotkeyBindingViewModel binding)
-    {
-        if (binding == null) return;
-        binding.Binding = "";
-        SaveSettings();
-        ApplyHotkeys();
-    }
-
-    public void EnsureHotkeyBindingsForLayouts()
-    {
-        // Add a binding entry for each layout preset that has a hotkey field
-        foreach (var lp in LayoutPresets)
-        {
-            if (!HotkeyBindings.Any(b => b.ActionName == lp.Id))
-            {
-                HotkeyBindings.Add(new HotkeyBindingViewModel
-                {
-                    ActionName = lp.Id,
-                    DisplayName = $"Layout: {lp.Name}",
-                    Binding = lp.Hotkey ?? ""
-                });
-            }
-        }
-        // Cleanup orphaned layout-bindings
-        for (int i = HotkeyBindings.Count - 1; i >= 0; i--)
-        {
-            var b = HotkeyBindings[i];
-            if (b.IsLayoutBinding && !LayoutPresets.Any(lp => lp.Id == b.ActionName))
-                HotkeyBindings.RemoveAt(i);
-        }
+        if (target == null) { StatusMessage = string.IsNullOrWhiteSpace(preset.TargetProcessName)
+            ? "Select a window first." : $"No window is open for {preset.TargetProcessName}."; return; }
+        Place(target, h => _windowService.MoveAndResize(h, preset.X, preset.Y, preset.Width, preset.Height), $"Applied {preset.Name}");
     }
 
     #endregion
@@ -680,16 +420,15 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnRunAtStartupChanged(bool value)
     {
+        if (_suppressSave) return;
         try
         {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
-                @"Software\Microsoft\Windows\CurrentVersion\Run", true);
-            if (key == null) return;
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Run", true) ?? throw new IOException("The startup key is unavailable.");
             if (value)
             {
-                var exe = Process.GetCurrentProcess().MainModule?.FileName;
-                if (!string.IsNullOrEmpty(exe))
-                    key.SetValue("WindowSizer", $"\"{exe}\"");
+                var exe = Environment.ProcessPath ?? throw new IOException("The application path is unavailable.");
+                key.SetValue("WindowSizer", $"\"{exe}\"{(App.IsPortable ? " --portable" : "")}");
             }
             else
             {
@@ -699,43 +438,13 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            _suppressSave = true;
+            try { RunAtStartup = !value; }
+            finally { _suppressSave = false; }
             StatusMessage = $"Startup setting failed: {ex.Message}";
         }
     }
 
     #endregion
 
-    private static string Truncate(string s, int max = 40)
-        => s.Length <= max ? s : s.Substring(0, max - 1) + "…";
-}
-
-public partial class HotkeyBindingViewModel : ObservableObject
-{
-    [ObservableProperty]
-    private string actionName = "";
-
-    [ObservableProperty]
-    private string? displayName;
-
-    [ObservableProperty]
-    private string? binding;
-
-    [ObservableProperty]
-    private bool isRecording;
-
-    public bool IsLayoutBinding => Guid.TryParse(ActionName, out _);
-
-    public string EffectiveDisplayName => DisplayName ?? FriendlyName(ActionName);
-
-    private static string FriendlyName(string action) => action switch
-    {
-        "SnapLeft" => "Snap Left Half",
-        "SnapRight" => "Snap Right Half",
-        "SnapTop" => "Snap Top Half",
-        "SnapBottom" => "Snap Bottom Half",
-        "Center" => "Center on Screen",
-        "Maximize" => "Maximize",
-        "Restore" => "Restore",
-        _ => action
-    };
 }

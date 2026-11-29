@@ -1,0 +1,62 @@
+name: Build WindowSizer
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - run: dotnet test WindowSizer.sln -c Release --nologo
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Publish Windows x64
+        shell: pwsh
+        run: |
+          $version = dotnet msbuild WindowSizer/WindowSizer.csproj -getProperty:Version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag and project version differ." }
+          dotnet publish WindowSizer/WindowSizer.csproj -c Release -p:PublishProfile=Standalone -o publish
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash publish/WindowSizer.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content publish/SHA256SUMS.txt "$hash  WindowSizer.exe" -Encoding ascii
+      - name: Attest Windows executable
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: publish/WindowSizer.exe
+          create-storage-record: false
+      - name: Stage release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $existing = gh release view $tag --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if (-not ($existing | ConvertFrom-Json).isDraft) { throw "This release is already public." }
+            gh release upload $tag publish/WindowSizer.exe publish/SHA256SUMS.txt --clobber
+          } else {
+            $file = "docs/releases/$tag.md"
+            $notes = if (Test-Path -LiteralPath $file) { @('--notes-file', $file) } else { @('--generate-notes') }
+            gh release create $tag publish/WindowSizer.exe publish/SHA256SUMS.txt --draft --verify-tag --title "WindowSizer $tag" @notes
+          }
+          exit $LASTEXITCODE

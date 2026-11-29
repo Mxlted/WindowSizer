@@ -1,5 +1,11 @@
 using System;
 using System.Windows;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using WindowSizer.Services;
 using System.Windows.Media;
 
 namespace WindowSizer;
@@ -8,11 +14,39 @@ public partial class App : Application
 {
     private MainWindow? _mainWindow;
 
+    internal static bool IsPortable { get; private set; }
+    private Mutex? _instance;
+    private EventWaitHandle? _show;
+    private RegisteredWaitHandle? _showWait;
+    private bool _ownsInstance;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        _mainWindow = new MainWindow();
+        IsPortable = e.Args.Contains("--portable", StringComparer.OrdinalIgnoreCase);
+        var storage = new StorageService(IsPortable ? Path.Combine(AppContext.BaseDirectory, "WindowSizerData") : null);
+        var profile = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(storage.SettingsPath).ToUpperInvariant())));
+        var key = @"Local\WindowSizer." + profile;
+        _show = new EventWaitHandle(false, EventResetMode.AutoReset, key + ".Show");
+        _instance = new Mutex(true, key, out _ownsInstance);
+        if (!_ownsInstance) { _show.Set(); Shutdown(); return; }
+
+        _mainWindow = new MainWindow(storage);
+        MainWindow = _mainWindow;
+        _showWait = ThreadPool.RegisterWaitForSingleObject(_show, (_, _) =>
+        {
+            if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(() => _mainWindow.ShowFromTray());
+        }, null, Timeout.Infinite, false);
         _mainWindow.Show();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _showWait?.Unregister(null);
+        _show?.Dispose();
+        if (_ownsInstance) _instance?.ReleaseMutex();
+        _instance?.Dispose();
+        base.OnExit(e);
     }
 
     public void ApplyTheme(string theme)

@@ -1,144 +1,51 @@
-# Window Sizer
+# WindowSizer
 
-*Resize, reposition, and snap any open window to exact pixel dimensions and screen coordinates - with presets, global hotkeys, and multi-monitor support.*
+Place Windows desktop apps at an exact size and position. Pick a window, enter its visible dimensions in physical pixels, or snap it into a half, corner, or third of its display. Undo a placement to get back to the previous position or maximized state.
 
-![Platform](https://img.shields.io/badge/platform-Windows-blue?style=flat-square)
-![.NET](https://img.shields.io/badge/.NET-9.0-512BD4?style=flat-square)
-![UI](https://img.shields.io/badge/UI-WPF-2D3748?style=flat-square)
-![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
+**[Download WindowSizer for Windows x64](https://github.com/Mxlted/WindowSizer/releases/latest/download/WindowSizer.exe)** · [All releases](https://github.com/Mxlted/WindowSizer/releases)
 
-## Download and Run
+The download is a single self-contained executable for Windows 10 and 11. The .NET desktop runtime is included. You can compare its SHA-256 with `SHA256SUMS.txt` on the release page. The Windows executable is unsigned. Starting with v1.1.0, GitHub also records which workflow built each release executable.
 
-1. Go to the [Releases](../../releases) page on GitHub.
-2. Download the latest `WindowSizer.exe` from the assets.
-3. Double-click to run - no installer, no setup.
+![WindowSizer workspace showing sample windows, the geometry editor, and visual snap zones](docs/workspace.png)
 
-The release build is **self-contained** and ships with the .NET 9 runtime embedded, so you don't need to install anything else.
+## Arrange a window
 
-> **Windows SmartScreen warning:** The build is unsigned, so SmartScreen may show a "Windows protected your PC" dialog the first time you run it. Click **More info**, then **Run anyway**.
+1. Select the app under **Open windows**. Use **Ctrl+F** to find a window by title, process, or display. **F5** refreshes the list.
+2. Enter X, Y, width, and height, then choose **Apply geometry**. Negative positions work for displays above or to the left of the primary display. Some apps enforce their own minimum size.
+3. Choose one of the 13 **Snap zones** to fill part of the current display's work area. The wide thirds pair with a narrow third, and all zones leave room for the taskbar.
+4. Use **Undo placement** to walk back up to 32 changes during the session. **Next display** moves a window to another monitor and preserves its maximized state.
 
-## Features
+You can also center a window, bring it forward, or pin it on top. The list omits the taskbar, hidden windows, and apps on other virtual desktops.
 
-**Window manipulation**
-- Live list of every open visible window, with title, process name, position, size, and topmost status.
-- Filters out tool windows, untitled windows, and your own UI from the list.
-- Manual X / Y / Width / Height entry with a single Apply button.
-- "Pin Top" / "Unpin" button on each row to toggle always-on-top.
-- "Front" button on each row to bring a window forward.
-- "Select" / "Deselect" toggle that loads the row's geometry into the manual fields.
+## Presets and shortcuts
 
-**Quick actions on the selected window**
-- Center on the current monitor.
-- Snap left half, right half, top half, bottom half (monitor-aware - uses the monitor the window is currently on).
-- Maximize and Restore.
-- Move to next monitor (only shown when multiple monitors are detected).
+- **Size presets** change dimensions while keeping the window's position. Apply one from the main workspace. Use **Presets** to add, reorder, or remove saved sizes.
+- **Layout presets** store position and dimensions together. **Capture selected** fills in the geometry for you. An optional process name lets the preset find a matching open app.
+- **Global hotkeys** work on the foreground app. Each snap zone, layout preset, and placement action can have a shortcut. The Hotkeys tab shows when Windows has already assigned a combination to another app. Turn a shortcut off to release it while keeping the binding.
+- **Defaults** include Ctrl+Alt+Arrow for the four halves, Ctrl+Alt+C to center, and Ctrl+Alt+M to maximize.
+- **Settings** include Dark, Light, and OLED themes, refresh frequency, optional startup, and minimize to tray. List updates pause while the app is hidden or minimized.
 
-**Size Presets**
-- Saved width × height presets, applied with one click.
-- Ships with defaults for 1920×1080, 2560×1440, 1280×720, 800×600, and 1080×1920 (portrait).
-- Add, delete, and reorder presets with up/down buttons.
-- Reset to defaults at any time.
+## Settings and upgrades
 
-**Layout Presets**
-- Saved combinations of position + size, optionally bound to a target process name.
-- "Capture Selected" pulls the currently-selected window's full geometry into the editor.
-- When applied, a layout with a target process auto-finds that window in the foreground.
-- Reorder, delete, and assign hotkeys per layout.
+Exit the previous version, replace `WindowSizer.exe`, and open it again. The default profile uses `%LocalAppData%\WindowSizer\settings.json` and reads existing v1.0 presets, layout IDs, shortcuts, and preferences. New installations refresh every two seconds. An existing refresh setting of Off is respected.
 
-**Global Hotkeys**
-- Bind any built-in action (snap left/right/top/bottom, center, maximize, restore) or any layout preset to a key combination.
-- Inline recorder: click "Record", press the keys, hotkey is captured and saved.
-- Conflict detection - refuses to bind the same combination twice.
-- Master enable/disable toggle.
-- Default suggestions: Ctrl+Alt+Left/Right/Up/Down for snap halves, Ctrl+Alt+C for center, Ctrl+Alt+M for maximize.
+To keep a separate profile beside the executable, run `WindowSizer.exe --portable` from a writable folder. It uses `WindowSizerData\settings.json` there. Opening the same profile again brings its existing window forward.
 
-**Settings**
-- Three themes: Dark, Light, OLED Dark (pure black for OLED screens). Switched at runtime, no restart.
-- Auto-refresh interval for the window list: Off, 1s, 2s, or 5s.
-- Minimize to system tray on close.
-- Start minimized.
-- Run at Windows startup (writes/removes an HKCU registry key).
-- Reset to default size presets.
+## Build and verify
 
-**System tray**
-- Tray icon with context menu: Show, Snap Left, Snap Right, Center, Maximize, Exit.
-- Double-click the icon to restore from tray.
-
-**Lightweight when hidden**
-- Auto-refresh timer pauses when the window is minimized or hidden to tray.
-- WPF render pass for the content tree is suppressed while not visible.
-- Resumes immediately on restore.
-
-## Tabs
-
-| Section | What It Does |
-|---|---|
-| Windows | Live grid of open windows with per-row actions and the manual resize / quick-action panel. |
-| Presets | Manage saved size presets and full-layout presets, apply either with one click. |
-| Hotkeys | Bind global keyboard shortcuts to actions and layout presets, with conflict detection. |
-| Settings | Theme, auto-refresh interval, tray-on-close, start-minimized, run-at-startup, and reset-to-defaults. |
-
-## Data Storage
-
-All settings, presets, and hotkey bindings are stored locally in:
-
-```
-%LocalAppData%\WindowSizer\settings.json
-```
-
-Format is plain camelCase JSON, written atomically (`.tmp` → `File.Replace`) so a crash mid-save can't corrupt the file. No account, no sign-in, no telemetry, no network calls.
-
-## Technical Details
-
-| Area | Technology |
-|---|---|
-| UI framework | WPF (Windows Presentation Foundation) |
-| Runtime | .NET 9 (`net9.0-windows`) |
-| App pattern | MVVM with [CommunityToolkit.Mvvm](https://learn.microsoft.com/dotnet/communitytoolkit/mvvm/) (`ObservableObject`, `[ObservableProperty]`, `[RelayCommand]`) |
-| Window manipulation | Direct Win32 P/Invoke to `user32.dll` (SetWindowPos, MoveWindow, EnumWindows, MonitorFromWindow, RegisterHotKey) |
-| Tray icon | `System.Windows.Forms.NotifyIcon` |
-| Storage | `System.Text.Json` with atomic write via `File.Replace` |
-| Styling | Custom XAML control templates and themed brush dictionary, no third-party UI libraries |
-| Release build | Self-contained, single-file (`PublishSingleFile=true`, `IncludeNativeLibrariesForSelfExtract=true`) |
-
-## Project Layout
-
-```
-WindowSizer/
-  App.xaml(.cs)              Application bootstrap and runtime theme switching
-  MainWindow.xaml(.cs)       Main window, tab strip, tray icon, hotkey recorder
-  app.manifest               UAC manifest (asInvoker)
-  WindowSizer.csproj         .NET 9 WPF project file
-  Models/                    Records, enums, and AppSettings schema
-  Services/                  WindowService, StorageService, HotkeyService
-  ViewModels/                MainViewModel - all app state and commands
-  Converters/                WPF value converters used in bindings
-  Resources/                 Styles.xaml - themed brushes and control templates
-```
-
-## Build from Source
-
-### Requirements
-
-- Windows 10 or Windows 11
-- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
-
-### Run in Development
+On Windows with the .NET 10 SDK, run these commands from the repository root.
 
 ```powershell
-cd WindowSizer
-dotnet run
+dotnet test WindowSizer.sln -c Release
+dotnet run --project WindowSizer
+dotnet publish WindowSizer/WindowSizer.csproj -c Release -p:PublishProfile=Standalone -o publish
 ```
 
-### Publish a Release Build
+To check a downloaded release locally, compare the first command's output with the release checksum. With GitHub CLI installed, the second command verifies its build provenance.
 
 ```powershell
-cd WindowSizer
-dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "../publish"
+Get-FileHash .\WindowSizer.exe -Algorithm SHA256
+gh attestation verify .\WindowSizer.exe --repo Mxlted/WindowSizer
 ```
 
-The single-file `WindowSizer.exe` will be in the `publish/` folder at the repo root.
-
-## License
-
-Released under the [MIT License](LICENSE).
+WindowSizer is also available as a module in [PowerDesk](https://github.com/Mxlted/PowerDesk). See the [MIT license](LICENSE) for reuse terms.

@@ -1,0 +1,129 @@
+<UserControl x:Class="WindowSizer.Views.WorkspaceView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="clr-namespace:WindowSizer.Controls" xmlns:model="clr-namespace:WindowSizer.Models">
+    <UserControl.Resources>
+        <Style x:Key="SectionTitle" TargetType="TextBlock" BasedOn="{StaticResource SubheaderText}">
+            <Setter Property="Margin" Value="0,0,0,9"/>
+        </Style>
+        <Style x:Key="ZoneGroup" TargetType="ItemsControl">
+            <Setter Property="ItemsPanel"><Setter.Value><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></Setter.Value></Setter>
+            <Setter Property="ItemTemplate"><Setter.Value><DataTemplate>
+                <Button Command="{Binding DataContext.SnapCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                        CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label}" ToolTip="{Binding Label}" Padding="1,5" Margin="2">
+                    <StackPanel><ui:ZonePreview Zone="{Binding}" Width="34" Height="20" HorizontalAlignment="Center"/>
+                    <TextBlock Text="{Binding Label}" FontSize="11" Margin="0,3,0,0" HorizontalAlignment="Center"/></StackPanel>
+                </Button>
+            </DataTemplate></Setter.Value></Setter>
+        </Style>
+        <Style x:Key="WindowRow" TargetType="ListBoxItem">
+            <Setter Property="AutomationProperties.Name" Value="{Binding Title}"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="10,8"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                <Border x:Name="Row" CornerRadius="5" Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="Transparent" Background="Transparent">
+                    <ContentPresenter/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource GridRowHover}"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource GridRowHover}"/><Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="0.92*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="1.1*"/></Grid.ColumnDefinitions>
+        <Border Style="{StaticResource Card}">
+            <Grid>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <DockPanel Margin="0,0,0,10">
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding WindowCount}" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundSecondary}"/>
+                    <TextBlock Text="Open windows" Style="{StaticResource SectionTitle}" Margin="0"/>
+                </DockPanel>
+                <Grid Grid.Row="1" Margin="0,0,0,12">
+                    <TextBox x:Name="Search" AutomationProperties.Name="Find a window" AutomationProperties.AutomationId="WindowSearch"
+                        Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="10,7"/>
+                    <TextBlock Text="Find by title, app, or display" IsHitTestVisible="False" Margin="11,0" VerticalAlignment="Center" Foreground="{DynamicResource ForegroundSecondary}">
+                        <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=Search}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+                        </Style></TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+                <ListBox Grid.Row="2" ItemsSource="{Binding WindowList}" SelectedItem="{Binding SelectedWindow, Mode=TwoWay}" AutomationProperties.Name="Open windows"
+                    Background="Transparent" BorderThickness="0" ItemContainerStyle="{StaticResource WindowRow}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate><DataTemplate>
+                        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <Grid Width="22" Height="22" HorizontalAlignment="Left">
+                                <Border CornerRadius="4" Background="{DynamicResource ButtonBackground}" Visibility="{Binding Icon, Converter={StaticResource NullToVisibility}, ConverterParameter=Invert}">
+                                    <Path Width="13" Height="11" Stretch="Fill" Stroke="{DynamicResource ForegroundSecondary}" StrokeThickness="1.25"
+                                        Data="M1,1 H13 V11 H1 Z M1,4 H13"/>
+                                </Border>
+                                <Image Source="{Binding Icon}" Width="20" Height="20"/>
+                            </Grid>
+                            <StackPanel Grid.Column="1" Margin="0,0,5,0"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
+                                <TextBlock FontSize="11" Foreground="{DynamicResource ForegroundSecondary}" TextTrimming="CharacterEllipsis">
+                                    <Run Text="{Binding ProcessName, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Monitor, Mode=OneWay}"/>
+                                </TextBlock></StackPanel>
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center"><TextBlock Text="{Binding Dimensions}" FontSize="11" HorizontalAlignment="Right"/>
+                            <TextBlock Text="{Binding StateLabel}" FontSize="10" HorizontalAlignment="Right" Foreground="{DynamicResource ForegroundSecondary}"/></StackPanel>
+                        </Grid>
+                    </DataTemplate></ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Grid.Row="2" Text="No matching windows" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Foreground="{DynamicResource ForegroundSecondary}" Visibility="{Binding HasNoResults, Converter={StaticResource BoolToVisibility}}"/>
+            </Grid>
+        </Border>
+        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <Button Content="Clear" DockPanel.Dock="Right" Command="{Binding ClearSelectionCommand}" Padding="8,3"
+                                Visibility="{Binding HasSelection, Converter={StaticResource BoolToVisibility}}"/>
+                            <TextBlock Text="{Binding SelectedWindow.Title, TargetNullValue=Select a window, FallbackValue=Select a window}" Style="{StaticResource SectionTitle}"
+                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="{Binding SelectedWindow.Title}"/>
+                        </DockPanel>
+                        <TextBlock Text="Position and size in pixels" Foreground="{DynamicResource ForegroundSecondary}" FontSize="12" Margin="0,0,0,6"/>
+                        <TextBlock Text="Restore the minimized window to edit its position." Margin="0,0,0,5" FontSize="12"
+                            Visibility="{Binding SelectedWindow.IsMinimized, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"/>
+                        <UniformGrid Rows="1" IsEnabled="{Binding CanEditGeometry}">
+                            <StackPanel Margin="0,0,4,0"><TextBlock Text="X" Style="{StaticResource LabelText}"/><TextBox AutomationProperties.Name="X in pixels" AutomationProperties.AutomationId="TargetX" Text="{Binding TargetX, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Margin="4,0,4,0"><TextBlock Text="Y" Style="{StaticResource LabelText}"/><TextBox AutomationProperties.Name="Y in pixels" AutomationProperties.AutomationId="TargetY" Text="{Binding TargetY, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Margin="4,0,4,0"><TextBlock Text="Width" Style="{StaticResource LabelText}"/><TextBox AutomationProperties.Name="Width in pixels" AutomationProperties.AutomationId="TargetWidth" Text="{Binding TargetWidth, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Margin="4,0,0,0"><TextBlock Text="Height" Style="{StaticResource LabelText}"/><TextBox AutomationProperties.Name="Height in pixels" AutomationProperties.AutomationId="TargetHeight" Text="{Binding TargetHeight, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                        </UniformGrid>
+                        <DockPanel Margin="0,10,0,0" LastChildFill="False">
+                            <Button Content="Apply geometry" DockPanel.Dock="Right" Style="{StaticResource AccentButton}" Command="{Binding ApplyManualResizeCommand}"
+                                IsEnabled="{Binding CanEditGeometry}" AutomationProperties.AutomationId="ApplyGeometry"/>
+                            <Button Content="Bring to front" Command="{Binding WindowActionCommand}" CommandParameter="Front" IsEnabled="{Binding HasSelection}" Margin="0,0,5,0" Padding="9,5"/>
+                            <Button Command="{Binding WindowActionCommand}" CommandParameter="Pin" IsEnabled="{Binding HasSelection}" Padding="9,5">
+                                <Button.Style><Style TargetType="Button" BasedOn="{StaticResource ModernButton}"><Setter Property="Content" Value="Pin on top"/>
+                                <Style.Triggers><DataTrigger Binding="{Binding SelectedWindow.IsTopmost}" Value="True"><Setter Property="Content" Value="Unpin"/></DataTrigger></Style.Triggers></Style></Button.Style>
+                            </Button>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                    <StackPanel>
+                        <TextBlock Text="Snap zones" Style="{StaticResource SectionTitle}"/>
+                        <StackPanel IsEnabled="{Binding HasSelection}">
+                            <ItemsControl Style="{StaticResource ZoneGroup}" ItemsSource="{x:Static model:SnapZone.Halves}"/>
+                            <ItemsControl Style="{StaticResource ZoneGroup}" ItemsSource="{x:Static model:SnapZone.Corners}"/>
+                            <ItemsControl Style="{StaticResource ZoneGroup}" ItemsSource="{x:Static model:SnapZone.Thirds}"/>
+                            <WrapPanel Margin="0,7,0,0">
+                                <Button Content="Center" Command="{Binding WindowActionCommand}" CommandParameter="Center" Margin="0,0,5,0" Padding="9,5"/>
+                                <Button AutomationProperties.AutomationId="MaximizeTarget" Content="Maximize" Command="{Binding WindowActionCommand}" CommandParameter="Maximize" Margin="0,0,5,0" Padding="9,5"/>
+                                <Button AutomationProperties.AutomationId="RestoreTarget" Content="Restore" Command="{Binding WindowActionCommand}" CommandParameter="Restore" Margin="0,0,5,0" Padding="9,5"/>
+                                <Button AutomationProperties.AutomationId="NextDisplay" Content="Next display" Command="{Binding WindowActionCommand}" CommandParameter="NextMonitor" Padding="9,5"
+                                    Visibility="{Binding HasMultipleMonitors, Converter={StaticResource BoolToVisibility}}"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}"><StackPanel>
+                    <TextBlock Text="Size preset" Style="{StaticResource SectionTitle}"/>
+                    <DockPanel><Button DockPanel.Dock="Right" AutomationProperties.AutomationId="ApplyPreset" Content="Apply preset" Margin="8,0,0,0" IsEnabled="{Binding HasSelection}" Command="{Binding ApplySizePresetCommand}" CommandParameter="{Binding SelectedSizePreset}"/>
+                        <ComboBox ItemsSource="{Binding SizePresets}" SelectedItem="{Binding SelectedSizePreset}" AutomationProperties.Name="Size preset">
+                            <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
+                        </ComboBox></DockPanel>
+                </StackPanel></Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

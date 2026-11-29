@@ -4,19 +4,12 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using static WindowSizer.Services.NativeMethods;
 
 namespace WindowSizer.Services;
 
 public class HotkeyService : IDisposable
 {
-    [DllImport("user32.dll")]
-    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
-
-    [DllImport("user32.dll")]
-    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
-
-    private const int WM_HOTKEY = 0x0312;
-
     [Flags]
     public enum HotkeyModifiers : uint
     {
@@ -35,7 +28,7 @@ public class HotkeyService : IDisposable
     private IntPtr _hwnd;
     private bool _disposed;
 
-    public bool Enabled { get; set; } = true;
+    public bool IsReady => _hwnd != IntPtr.Zero && !_disposed;
 
     public void Initialize(Window window)
     {
@@ -47,7 +40,7 @@ public class HotkeyService : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WM_HOTKEY && Enabled)
+        if (msg == WM_HOTKEY)
         {
             int id = wParam.ToInt32();
             if (_handlers.TryGetValue(id, out var handler))
@@ -59,27 +52,21 @@ public class HotkeyService : IDisposable
         return IntPtr.Zero;
     }
 
-    public bool Register(string name, string hotkeyText, Action handler)
+    public string? Register(string name, string text, Action handler)
     {
-        if (string.IsNullOrWhiteSpace(hotkeyText)) return false;
-        if (!TryParse(hotkeyText, out var modifiers, out var key)) return false;
-        return Register(name, modifiers, key, handler);
-    }
-
-    public bool Register(string name, HotkeyModifiers modifiers, Key key, Action handler)
-    {
+        if (!TryParse(text, out var modifiers, out var key)) return "Invalid shortcut";
         Unregister(name);
-
         int id = _nextId++;
-        uint vk = (uint)KeyInterop.VirtualKeyFromKey(key);
-
-        if (RegisterHotKey(_hwnd, id, (uint)modifiers, vk))
-        {
-            _handlers[id] = handler;
-            _idsByName[name] = id;
-            return true;
-        }
-        return false;
+        if (!RegisterHotKey(_hwnd, id, (uint)modifiers | MOD_NOREPEAT, (uint)KeyInterop.VirtualKeyFromKey(key)))
+            return Marshal.GetLastWin32Error() switch
+            {
+                ERROR_HOTKEY_ALREADY_REGISTERED => "Already in use",
+                ERROR_INVALID_PARAMETER => "Invalid shortcut",
+                var code => $"Windows error {code}"
+            };
+        _handlers[id] = handler;
+        _idsByName[name] = id;
+        return null;
     }
 
     public void Unregister(string name)
@@ -98,6 +85,7 @@ public class HotkeyService : IDisposable
             UnregisterHotKey(_hwnd, id);
         _handlers.Clear();
         _idsByName.Clear();
+        _nextId = 1;
     }
 
     public static bool TryParse(string text, out HotkeyModifiers modifiers, out Key key)
@@ -122,13 +110,14 @@ public class HotkeyService : IDisposable
                 modifiers |= HotkeyModifiers.Win;
             else
             {
-                if (!Enum.TryParse<Key>(p, true, out key))
+                if (key != Key.None || !Enum.TryParse<Key>(p, true, out key) || !Enum.IsDefined(key))
                 {
                     return false;
                 }
             }
         }
-        return key != Key.None;
+        return modifiers != HotkeyModifiers.None && key is not (Key.None or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or
+            Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) && KeyInterop.VirtualKeyFromKey(key) != 0;
     }
 
     public static string Format(HotkeyModifiers modifiers, Key key)
